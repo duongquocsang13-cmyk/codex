@@ -1,8 +1,7 @@
-
 module.exports = {
 	config: {
 		name: "checktt",
-		version: "4.0",
+		version: "5.0",
 		author: "NTKhang",
 		countDown: 5,
 		role: 0,
@@ -12,12 +11,12 @@ module.exports = {
 		},
 		category: "box chat",
 		guide: {
-			vi: "{pn}: Xem tin nhắn của bản thân hôm nay"
-				+ "\n{pn} all: Xem thống kê toàn nhóm"
+			vi: "{pn}: Xem số tin nhắn của bản thân hôm nay"
+				+ "\n{pn} all: Xem thống kê tất cả thành viên"
 		}
 	},
 
-	// Chuyển timestamp thành ngày Việt Nam
+	// Chuyển timestamp sang ngày Việt Nam UTC+7
 	getVietnamDate: function (timestamp) {
 		const date = new Date(Number(timestamp));
 
@@ -25,8 +24,7 @@ module.exports = {
 			return null;
 
 		return new Date(date.getTime() + 7 * 3600000)
-			.toISOString()
-			.slice(0, 10);
+			.toISOString().slice(0, 10);
 	},
 
 	onStart: async function ({
@@ -38,45 +36,37 @@ module.exports = {
 	}) {
 		const { threadID, senderID } = event;
 
-		const today = this.getVietnamDate(Date.now());
+		const today = module.exports.getVietnamDate(Date.now());
 
-		const members = await threadsData.get(
-			threadID,
-			"members"
-		);
+		// Lấy dữ liệu thống kê riêng
+		let data = await threadsData.get(threadID, "checktt");
 
-		const participantIDs = (
-			await api.getThreadInfo(threadID)
-		).participantIDs.map(String);
+		if (!data || data.date !== today) {
+			data = {
+				date: today,
+				members: {}
+			};
 
-		const ranking = [];
-
-		for (const user of members) {
-			if (!participantIDs.includes(String(user.userID)))
-				continue;
-
-			const count = user.dailyDate === today
-				? Number(user.dailyCount || 0)
-				: 0;
-
-			ranking.push({
-				uid: String(user.userID),
-				name: user.name || "Thành viên",
-				count
-			});
+			await threadsData.set(threadID, data, "checktt");
 		}
 
-		ranking.sort((a, b) => b.count - a.count);
+		const counts = data.members || {};
 
-		const myUser = ranking.find(
-			user => user.uid === String(senderID)
-		);
+		// Lấy tên thành viên từ dữ liệu gốc của GoatBot
+		const members = await threadsData.get(threadID, "members");
 
+		// Kiểm tra UID của người dùng
 		if (!args[0]) {
+			const myCount = counts[String(senderID)]?.count || 0;
+
+			const myName = members.find(
+				user => String(user.userID) === String(senderID)
+			)?.name || "Bạn";
+
 			return message.reply(
 				`📊 THỐNG KÊ TIN NHẮN HÔM NAY\n\n` +
-				`👤 ${myUser?.name || "Bạn"}\n` +
-				`💬 Số tin nhắn: ${myUser?.count || 0}\n` +
+				`👤 Thành viên: ${myName}\n` +
+				`💬 Tin nhắn hôm nay: ${myCount}\n` +
 				`📅 Ngày: ${today}`
 			);
 		}
@@ -84,18 +74,38 @@ module.exports = {
 		if (args[0].toLowerCase() !== "all")
 			return;
 
-		const activeMembers = ranking.filter(
-			user => user.count > 0
-		);
+		const threadInfo = await api.getThreadInfo(threadID);
 
-		const total = activeMembers.reduce(
+		const participantIDs = threadInfo.participantIDs.map(String);
+
+		let ranking = [];
+
+		for (const uid of participantIDs) {
+			const count = counts[uid]?.count || 0;
+
+			if (count <= 0)
+				continue;
+
+			const member = members.find(
+				user => String(user.userID) === uid
+			);
+
+			ranking.push({
+				name: member?.name || counts[uid]?.name || "Thành viên",
+				count
+			});
+		}
+
+		ranking.sort((a, b) => b.count - a.count);
+
+		const total = ranking.reduce(
 			(sum, user) => sum + user.count,
 			0
 		);
 
-		if (total === 0) {
+		if (ranking.length === 0) {
 			return message.reply(
-				"📊 Chưa có tin nhắn nào được ghi nhận hôm nay."
+				"📊 Hôm nay chưa có tin nhắn nào được ghi nhận."
 			);
 		}
 
@@ -103,7 +113,7 @@ module.exports = {
 		msg += `📅 Ngày: ${today}\n\n`;
 		msg += "🏆 BẢNG XẾP HẠNG\n\n";
 
-		activeMembers.forEach((user, index) => {
+		ranking.forEach((user, index) => {
 			const medal = index === 0 ? "🥇"
 				: index === 1 ? "🥈"
 				: index === 2 ? "🥉"
@@ -112,12 +122,15 @@ module.exports = {
 			msg += `${medal} ${index + 1}. ${user.name}: ${user.count} tin nhắn\n`;
 		});
 
-		msg += `\n📨 TỔNG TIN NHẮN: ${total}`;
+		msg += "\n━━━━━━━━━━━━━━━━\n";
+		msg += `📨 TỔNG TIN NHẮN TOÀN NHÓM: ${total}`;
+		msg += `\n👥 Thành viên đã nhắn: ${ranking.length}`;
 
 		return message.reply(msg);
 	},
 
 	onChat: async function ({
+		usersData,
 		threadsData,
 		event
 	}) {
@@ -126,38 +139,41 @@ module.exports = {
 		if (!senderID || !threadID || !timestamp)
 			return;
 
-		// Facebook event timestamp thường là milliseconds
+		// Lấy ngày trực tiếp từ timestamp Facebook
 		const today = module.exports.getVietnamDate(timestamp);
 
 		if (!today)
 			return;
 
-		const members = await threadsData.get(
-			threadID,
-			"members"
-		);
+		// Đọc dữ liệu thống kê
+		let data = await threadsData.get(threadID, "checktt");
 
-		const findMember = members.find(
-			user => String(user.userID) === String(senderID)
-		);
-
-		if (!findMember)
-			return;
-
-		// Reset số tin nhắn khi sang ngày mới
-		if (findMember.dailyDate !== today) {
-			findMember.dailyDate = today;
-			findMember.dailyCount = 1;
-		}
-		else {
-			findMember.dailyCount =
-				Number(findMember.dailyCount || 0) + 1;
+		// Khởi tạo dữ liệu nếu chưa có hoặc đã sang ngày mới
+		if (!data || data.date !== today) {
+			data = {
+				date: today,
+				members: {}
+			};
 		}
 
+		const uid = String(senderID);
+
+		// Tạo thành viên mới nếu chưa tồn tại
+		if (!data.members[uid]) {
+			data.members[uid] = {
+				count: 0,
+				name: await usersData.getName(senderID)
+			};
+		}
+
+		// Tăng số tin nhắn
+		data.members[uid].count += 1;
+
+		// Lưu dữ liệu
 		await threadsData.set(
 			threadID,
-			members,
-			"members"
+			data,
+			"checktt"
 		);
 	}
 };
