@@ -7,134 +7,95 @@ module.exports = {
 		role: 0,
 		description: {
 			vi: "Kiểm tra số tin nhắn trong ngày",
-			en: "Check daily message counts"
+			en: "Check daily messages"
 		},
 		category: "box chat",
 		guide: {
-			vi: "{pn}: Kiểm tra số tin nhắn của bản thân hôm nay"
-				+ "\n{pn} all: Kiểm tra số tin nhắn của tất cả thành viên",
-			en: "{pn}: Check your messages today"
-				+ "\n{pn} all: Check everyone's messages today"
+			vi: "{pn}: Xem số tin nhắn của bản thân hôm nay"
+				+ "\n{pn} all: Xem số tin nhắn của tất cả thành viên",
+			en: "{pn}: Check your daily messages"
+				+ "\n{pn} all: Check all members' messages"
 		}
 	},
 
-	langs: {
-		vi: {
-			yourResult: "📊 Hôm nay bạn đã gửi %1 tin nhắn trong nhóm này.",
-			title: "📊 THỐNG KÊ TIN NHẮN HÔM NAY",
-			total: "📨 Tổng số tin nhắn của nhóm: %1",
-			empty: "Chưa có tin nhắn nào hôm nay.",
-			date: "📅 Ngày: %1",
-			rank: "🏆 BẢNG XẾP HẠNG TIN NHẮN"
-		},
-		en: {
-			yourResult: "📊 You have sent %1 messages in this group today.",
-			title: "📊 TODAY'S MESSAGE STATISTICS",
-			total: "📨 Total group messages: %1",
-			empty: "No messages today.",
-			date: "📅 Date: %1",
-			rank: "🏆 MESSAGE RANKING"
-		}
-	},
-
-	// Lấy ngày theo múi giờ Việt Nam UTC+7
-	getDate: function () {
-		const now = new Date();
-		const vietnamTime = new Date(
-			now.getTime() + 7 * 60 * 60 * 1000
-		);
-		return vietnamTime.toISOString().slice(0, 10);
+	// Lấy ngày Việt Nam
+	getToday: function () {
+		return new Date(Date.now() + 7 * 60 * 60 * 1000)
+			.toISOString().slice(0, 10);
 	},
 
 	onStart: async function ({
 		args,
 		threadsData,
-		event,
 		message,
+		event,
+		api,
 		getLang
 	}) {
 		const { threadID, senderID } = event;
-		const today = this.getDate();
+		const today = new Date(Date.now() + 7 * 3600000)
+			.toISOString().slice(0, 10);
 
-		const threadData = await threadsData.get(threadID);
-		const members = threadData.members || [];
-
-		// Lấy dữ liệu thống kê trong ngày
-		const dailyData = threadData.checktt || {
+		const data = await threadsData.get(threadID, "checktt") || {
 			date: today,
 			members: {}
 		};
 
-		// Nếu sang ngày mới thì reset dữ liệu
-		if (dailyData.date !== today) {
-			dailyData.date = today;
-			dailyData.members = {};
-			await threadsData.set(
-				threadID,
-				dailyData,
-				"checktt"
-			);
+		if (data.date !== today) {
+			data.date = today;
+			data.members = {};
+			await threadsData.set(threadID, data, "checktt");
 		}
 
-		const users = Object.entries(dailyData.members)
-			.map(([uid, count]) => ({
-				uid,
-				count
-			}));
+		const counts = data.members || {};
+		const myCount = counts[senderID] || 0;
 
-		const myCount = dailyData.members[senderID] || 0;
-
-		// Check bản thân
 		if (!args[0] || args[0].toLowerCase() !== "all") {
 			return message.reply(
-				getLang("yourResult", myCount)
+				`📊 Hôm nay bạn đã gửi ${myCount} tin nhắn trong nhóm này.`
 			);
 		}
 
-		// Lấy danh sách thành viên hiện tại
-		const participantIDs = (
-			await global.GoatBot.api.getThreadInfo(threadID)
-		).participantIDs;
+		const threadInfo = await api.getThreadInfo(threadID);
+		const members = threadInfo.participantIDs || [];
 
-		const ranking = users
-			.filter(user => participantIDs.includes(user.uid))
+		const ranking = members
+			.map(uid => ({
+				uid,
+				count: counts[uid] || 0
+			}))
 			.sort((a, b) => b.count - a.count);
 
-		if (ranking.length === 0) {
-			return message.reply(getLang("empty"));
-		}
-
 		const total = ranking.reduce(
-			(sum, user) => sum + user.count,
-			0
+			(sum, item) => sum + item.count, 0
 		);
 
-		let msg = "";
-		msg += getLang("title") + "\n";
-		msg += getLang("date", today) + "\n\n";
-		msg += getLang("rank") + "\n";
+		if (total === 0)
+			return message.reply("Hôm nay chưa có tin nhắn nào.");
+
+		const memberData = await threadsData.get(threadID, "members");
+
+		let msg = "📊 THỐNG KÊ TIN NHẮN HÔM NAY\n";
+		msg += `📅 Ngày: ${today}\n\n`;
+		msg += "🏆 BẢNG XẾP HẠNG\n";
 
 		for (let i = 0; i < ranking.length; i++) {
-			const user = ranking[i];
+			const item = ranking[i];
 
-			let name = members.find(
-				member => member.userID == user.uid
-			)?.name;
+			if (item.count === 0)
+				continue;
 
-			if (!name) {
-				name = `UID: ${user.uid}`;
-			}
+			const member = memberData.find(
+				u => u.userID == item.uid
+			);
 
-			const medal = [
-				"🥇",
-				"🥈",
-				"🥉"
-			][i] || "👤";
+			const name = member?.name || `UID: ${item.uid}`;
+			const medal = ["🥇", "🥈", "🥉"][i] || "👤";
 
-			msg += `${medal} ${i + 1}. ${name}: ${user.count} tin nhắn\n`;
+			msg += `${medal} ${i + 1}. ${name}: ${item.count} tin nhắn\n`;
 		}
 
-		msg += "\n" + getLang("total", total);
+		msg += `\n📨 TỔNG TIN NHẮN TOÀN NHÓM: ${total}`;
 
 		return message.reply(msg);
 	},
@@ -145,30 +106,22 @@ module.exports = {
 	}) {
 		const { senderID, threadID } = event;
 
-		const today = this.getDate();
+		const today = new Date(Date.now() + 7 * 3600000)
+			.toISOString().slice(0, 10);
 
-		const dailyData = await threadsData.get(
-			threadID,
-			"checktt"
-		) || {
+		const data = await threadsData.get(threadID, "checktt") || {
 			date: today,
 			members: {}
 		};
 
-		// Reset khi sang ngày mới
-		if (dailyData.date !== today) {
-			dailyData.date = today;
-			dailyData.members = {};
+		if (data.date !== today) {
+			data.date = today;
+			data.members = {};
 		}
 
-		// Tăng số tin nhắn
-		dailyData.members[senderID] =
-			(dailyData.members[senderID] || 0) + 1;
+		data.members[senderID] =
+			(data.members[senderID] || 0) + 1;
 
-		await threadsData.set(
-			threadID,
-			dailyData,
-			"checktt"
-		);
+		await threadsData.set(threadID, data, "checktt");
 	}
 };
